@@ -1,0 +1,341 @@
+mod export recurrent_layer;
+
+import * from ndarray;
+import * from cell;
+import * from sequence;
+import * from state;
+
+import * from plain_cell;
+import * from memory_cell;
+import * from update_cell;
+
+import { ArgumentException, LengthException } from exception;
+
+// A recurrent layer.
+//
+// The layer reads a sequence of feature vectors and answers the state it
+// reached at every step of the sequence. It holds the parameters of one cell
+// and it runs that cell over the steps.
+//
+// The parameters of a layer are four:
+//
+//   - the projection of the step: one row for every gate and every hidden
+//     channel, one column for every input channel;
+//   - the projection of the answer of the step before: one row for every
+//     gate and every hidden channel, one column for every hidden channel;
+//   - the bias of the step, one entry for every gate and every hidden
+//     channel;
+//   - the bias of the answer, one entry for every gate and every hidden
+//     channel.
+//
+// The two biases are kept apart, so a caller that has the biases of the
+// references can set them where the references put them.
+//
+// The layer may run the sequence backwards. A layer that runs backwards
+// reads the steps from the last one to the first one, so the answer of a
+// step is the state the cell reached after reading that step and every step
+// before it.
+//
+// The parameters start at zero. The caller sets them, or draws them from a
+// random source with the seeded factory.
+public class RecurrentLayer {
+    private prop CellKind kind;
+    private prop int inputChannels;
+    private prop int hiddenChannels;
+    private prop int gates;
+    private prop bool backward;
+    private prop bool resetsBeforeProjection;
+    private prop Matrix inputWeights;
+    private prop Matrix recurrentWeights;
+    private prop float64[] inputBias;
+    private prop float64[] recurrentBias;
+
+    construct(int inputChannels, int hiddenChannels, CellKind kind, bool backward = false, bool resetsBeforeProjection = false) {
+        if (inputChannels <= 0 || hiddenChannels <= 0) {
+            throw new ArgumentException("a recurrent layer needs a positive number of input and hidden channels, but it was given " + inputChannels + " and " + hiddenChannels);
+        }
+        this.kind = kind;
+        this.inputChannels = inputChannels;
+        this.hiddenChannels = hiddenChannels;
+        this.gates = rnnGateCount(kind);
+        this.backward = backward;
+        this.resetsBeforeProjection = resetsBeforeProjection;
+        this.inputWeights = new Matrix(this.gates * hiddenChannels, inputChannels);
+        this.recurrentWeights = new Matrix(this.gates * hiddenChannels, hiddenChannels);
+        float64[] zeroInputBias = [];
+        float64[] zeroRecurrentBias = [];
+        for (int index = 0; index < this.gates * hiddenChannels; index++) {
+            zeroInputBias.add(0.0);
+            zeroRecurrentBias.add(0.0);
+        }
+        this.inputBias = zeroInputBias;
+        this.recurrentBias = zeroRecurrentBias;
+    }
+
+    // The family of cell the layer runs.
+    public CellKind kind() {
+        return this.kind;
+    }
+
+    // The number of feature channels the layer reads.
+    public int inputChannels() {
+        return this.inputChannels;
+    }
+
+    // The number of channels the layer answers with.
+    public int hiddenChannels() {
+        return this.hiddenChannels;
+    }
+
+    // The number of gates the cell of the layer computes.
+    public int gates() {
+        return this.gates;
+    }
+
+    // Whether the layer reads the steps from the last one to the first one.
+    public bool runsBackward() {
+        return this.backward;
+    }
+
+    // Whether the reset gate of an update cell multiplies the answer of the
+    // step before the projection of that answer. A layer that runs a family
+    // other than the update cell ignores this.
+    public bool resetsBeforeProjection() {
+        return this.resetsBeforeProjection;
+    }
+
+    // The projection of the step: one row for every gate and every hidden
+    // channel, one column for every input channel.
+    public Matrix inputWeights() {
+        return this.inputWeights;
+    }
+
+    public void setInputWeights(Matrix weights) {
+        if (weights.rows() != this.gates * this.hiddenChannels || weights.columns() != this.inputChannels) {
+            throw new ArgumentException("the projection of the step of a layer with " + this.gates + " gates, " + this.hiddenChannels + " hidden channels and " + this.inputChannels + " input channels holds a " + weights.rows() + " by " + weights.columns() + " matrix");
+        }
+        this.inputWeights = weights;
+    }
+
+    // The projection of the answer of the step before: one row for every
+    // gate and every hidden channel, one column for every hidden channel.
+    public Matrix recurrentWeights() {
+        return this.recurrentWeights;
+    }
+
+    public void setRecurrentWeights(Matrix weights) {
+        if (weights.rows() != this.gates * this.hiddenChannels || weights.columns() != this.hiddenChannels) {
+            throw new ArgumentException("the projection of the answer of a layer with " + this.gates + " gates and " + this.hiddenChannels + " hidden channels holds a " + weights.rows() + " by " + weights.columns() + " matrix");
+        }
+        this.recurrentWeights = weights;
+    }
+
+    // The bias of the step: one entry for every gate and every hidden
+    // channel.
+    public float64[] inputBias() {
+        return this.inputBias;
+    }
+
+    public void setInputBias(float64[] bias) {
+        this.requireBiasLength(bias, "the bias of the step");
+        this.inputBias = bias;
+    }
+
+    // The bias of the answer of the step before: one entry for every gate
+    // and every hidden channel.
+    public float64[] recurrentBias() {
+        return this.recurrentBias;
+    }
+
+    public void setRecurrentBias(float64[] bias) {
+        this.requireBiasLength(bias, "the bias of the answer");
+        this.recurrentBias = bias;
+    }
+
+    private void requireBiasLength(float64[] bias, string description) {
+        if (bias.length != this.gates * this.hiddenChannels) {
+            throw new LengthException(description + " of a layer with " + this.gates + " gates and " + this.hiddenChannels + " hidden channels holds " + bias.length + " entries");
+        }
+    }
+
+    // The memory of a state has to hold one row for every item of the batch
+    // and one column for every hidden channel. The dense matrix of the
+    // numeric core does not check the row and the column of a cell, so the
+    // layer checks the shape of the memory itself.
+    private void requireCarryShape(RecurrentState state) {
+        if (!state.hasCarry()) {
+            return;
+        }
+        if (state.carry().rows() != state.batchCount() || state.carry().columns() != state.hiddenChannels) {
+            throw new ArgumentException("the memory of a state holds " + state.carry().rows() + " by " + state.carry().columns() + " cells, but the state holds " + state.batchCount() + " by " + state.hiddenChannels);
+        }
+    }
+
+    // The answer for one step. The state is the state the cell starts from,
+    // and the answer is the state the cell reaches.
+    public RecurrentState step(Matrix input, RecurrentState state) {
+        if (state == null) {
+            throw new ArgumentException("a step of a recurrent layer needs a state to start from");
+        }
+        if (input.rows() != state.batchCount()) {
+            throw new LengthException("the items of a step and the items of its state: " + input.rows() + " and " + state.batchCount());
+        }
+        if (input.columns() != this.inputChannels) {
+            throw new ArgumentException("a step holds " + input.columns() + " channels, but the layer reads " + this.inputChannels);
+        }
+        if (state.channelCount() != this.hiddenChannels) {
+            throw new ArgumentException("the state of a step holds " + state.channelCount() + " channels, but the layer answers with " + this.hiddenChannels);
+        }
+        if (this.kind == CellKind.Memory && !state.hasCarry()) {
+            throw new ArgumentException("a layer that runs a memory cell needs a state with a memory");
+        }
+        this.requireCarryShape(state);
+        Matrix inputPart = this.projectInput(input);
+        Matrix hiddenPart = this.projectState(state);
+        return this.computeStep(inputPart, hiddenPart, state);
+    }
+
+    // The answer for a whole sequence. The state starts at zero.
+    public SequenceResult forward(Sequence sequence) {
+        return this.forwardWithState(sequence, null);
+    }
+
+    // The answer for a whole sequence, starting from a state the caller
+    // holds. A layer that runs a memory cell needs a state with a memory.
+    public SequenceResult forwardWithState(Sequence sequence, RecurrentState initialState) {
+        if (sequence == null) {
+            throw new ArgumentException("a recurrent layer needs a sequence to read");
+        }
+        if (sequence.channels() != this.inputChannels) {
+            throw new ArgumentException("a sequence holds " + sequence.channels() + " channels, but the layer reads " + this.inputChannels);
+        }
+        int batchCount = sequence.batchCount();
+        RecurrentState state = initialState;
+        if (state == null) {
+            state = this.zeroState(batchCount);
+        } else {
+            if (state.batchCount() != batchCount) {
+                throw new LengthException("the items of a sequence and the items of its state: " + batchCount + " and " + state.batchCount());
+            }
+            if (state.channelCount() != this.hiddenChannels) {
+                throw new ArgumentException("the state of a sequence holds " + state.channelCount() + " channels, but the layer answers with " + this.hiddenChannels);
+            }
+            if (this.kind == CellKind.Memory && !state.hasCarry()) {
+                throw new ArgumentException("a layer that runs a memory cell needs a state with a memory");
+            }
+            this.requireCarryShape(state);
+        }
+        int stepCount = sequence.stepCount();
+        Matrix[] outputs = [];
+        for (int step = 0; step < stepCount; step++) {
+            int index = this.backward ? stepCount - 1 - step : step;
+            Matrix input = sequence.stepAt(index);
+            Matrix inputPart = this.projectInput(input);
+            Matrix hiddenPart = this.projectState(state);
+            RecurrentState computed = this.computeStep(inputPart, hiddenPart, state);
+            state = this.mergeState(state, computed, sequence, index);
+            outputs.add(state.hidden());
+        }
+        if (this.backward) {
+            outputs = reversedMatrices(outputs);
+        }
+        RecurrentState[] finalStates = [];
+        finalStates.add(state);
+        return new SequenceResult(outputs, finalStates);
+    }
+
+    // The state of zero for a batch of the given size.
+    private RecurrentState zeroState(int batchCount) {
+        Matrix hidden = new Matrix(batchCount, this.hiddenChannels);
+        Matrix carry = null;
+        if (this.kind == CellKind.Memory) {
+            carry = new Matrix(batchCount, this.hiddenChannels);
+        }
+        return new RecurrentState(hidden, carry);
+    }
+
+    // The numbers the step gives to every gate of every item.
+    private Matrix projectInput(Matrix input) {
+        Matrix projection = this.inputWeights.transposed();
+        return input.multiply(projection);
+    }
+
+    // The numbers the answer of the step before gives to every gate of every
+    // item.
+    private Matrix projectState(RecurrentState state) {
+        Matrix projection = this.recurrentWeights.transposed();
+        return state.hidden().multiply(projection);
+    }
+
+    // The state the cell reaches from a state, for every item of the batch.
+    private RecurrentState computeStep(Matrix inputPart, Matrix hiddenPart, RecurrentState state) {
+        if (this.kind == CellKind.Plain) {
+            Matrix hidden = rnnPlainCellStep(inputPart, hiddenPart, this.inputBias, this.recurrentBias, this.hiddenChannels);
+            return new RecurrentState(hidden, null);
+        }
+        if (this.kind == CellKind.Memory) {
+            return rnnMemoryCellStep(inputPart, hiddenPart, state.carry(), this.inputBias, this.recurrentBias, this.hiddenChannels);
+        }
+        Matrix hidden = rnnUpdateCellStep(inputPart, hiddenPart, state.hidden(), this.recurrentWeights, this.inputBias, this.recurrentBias, this.hiddenChannels, this.resetsBeforeProjection);
+        return new RecurrentState(hidden, null);
+    }
+
+    // The state after the step: the items that take part in the step reach
+    // the state the cell computed, and the items that do not take part keep
+    // the state they had.
+    private RecurrentState mergeState(RecurrentState state, RecurrentState computed, Sequence sequence, int index) {
+        Matrix hidden = state.hidden().copied();
+        Matrix carry = null;
+        if (state.hasCarry()) {
+            carry = state.carry().copied();
+        }
+        for (int item = 0; item < hidden.rows(); item++) {
+            if (!sequence.isActiveAt(item, index)) {
+                continue;
+            }
+            for (int channel = 0; channel < this.hiddenChannels; channel++) {
+                hidden.set(item, channel, computed.hidden().at(item, channel));
+                if (carry != null) {
+                    carry.set(item, channel, computed.carry().at(item, channel));
+                }
+            }
+        }
+        return new RecurrentState(hidden, carry);
+    }
+}
+
+// The matrices in the opposite order.
+private Matrix[] reversedMatrices(Matrix[] values) {
+    Matrix[] reversed = [];
+    for (int index = values.length - 1; index >= 0; index--) {
+        reversed.add(values[index]);
+    }
+    return reversed;
+}
+
+// A layer whose parameters are drawn from a random source. Every number is
+// drawn from the range between minus the spread and the spread.
+//
+// The factory is a module-level function and not a static method of the
+// layer: a static method of a consumed bundle is not called correctly by
+// every engine, which the gap record
+// `language gaps/bundled_static_method_dispatch.md` describes.
+public RecurrentLayer seededLayer(int inputChannels, int hiddenChannels, CellKind kind, RandomSource random, float64 spread, bool backward = false) {
+    RecurrentLayer layer = new RecurrentLayer(inputChannels, hiddenChannels, kind, backward);
+    int rows = layer.gates() * layer.hiddenChannels;
+    Matrix inputWeights = layer.inputWeights();
+    Matrix recurrentWeights = layer.recurrentWeights();
+    float64[] inputBias = layer.inputBias();
+    float64[] recurrentBias = layer.recurrentBias();
+    for (int row = 0; row < rows; row++) {
+        for (int column = 0; column < layer.inputChannels(); column++) {
+            inputWeights.set(row, column, random.nextUniform(-spread, spread));
+        }
+        for (int column = 0; column < layer.hiddenChannels(); column++) {
+            recurrentWeights.set(row, column, random.nextUniform(-spread, spread));
+        }
+        inputBias[row] = random.nextUniform(-spread, spread);
+        recurrentBias[row] = random.nextUniform(-spread, spread);
+    }
+    return layer;
+}

@@ -1,0 +1,34 @@
+mod export cell;
+
+import { ArgumentException } from exception;
+
+// The families of recurrent cell.
+//
+// A plain cell keeps nothing but its answer: it reads the step and the
+// answer of the step before, and it answers the next one. A memory cell
+// keeps a memory beside its answer, and it reads that memory as well. An
+// update cell reads two gates and keeps nothing but its answer.
+//
+// The three families are one contract with three sets of numbers, so a layer
+// that runs a cell holds the same kind of parameters whichever family it
+// runs.
+enum CellKind {
+    Plain,
+    Memory,
+    Update
+}
+
+// The number of gates a family computes. A plain cell has one, a memory cell
+// has four, and an update cell has three.
+public int rnnGateCount(CellKind kind) {
+    if (kind == CellKind.Plain) {
+        return 1;
+    }
+    if (kind == CellKind.Memory) {
+        return 4;
+    }
+    if (kind == CellKind.Update) {
+        return 3;
+    }
+    throw new ArgumentException("an unknown family of recurrent cell was requested");
+}

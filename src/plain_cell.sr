@@ -1,0 +1,30 @@
+mod export plain_cell;
+
+import * from ndarray;
+
+// The plain recurrent cell.
+//
+// The cell reads the step and the answer of the step before, and it answers
+// the next one:
+//
+//     h = tanh(W x + U h + b)
+//
+// The matrix of the step and the matrix of the answer are read by two
+// projections, and the bias is added to both of them: the bias of the step
+// and the bias of the answer are kept apart by the caller, and this cell
+// adds each of them where it belongs.
+//
+// The cell has one gate, so the projections hold one row of numbers for
+// every hidden channel.
+public Matrix rnnPlainCellStep(Matrix inputPart, Matrix hiddenPart, float64[] inputBias, float64[] recurrentBias, int hiddenChannels) {
+    int batchCount = inputPart.rows();
+    Matrix hidden = new Matrix(batchCount, hiddenChannels);
+    for (int item = 0; item < batchCount; item++) {
+        for (int channel = 0; channel < hiddenChannels; channel++) {
+            float64 value = inputPart.at(item, channel) + inputBias[channel]
+                          + hiddenPart.at(item, channel) + recurrentBias[channel];
+            hidden.set(item, channel, hyperbolicTangent(value));
+        }
+    }
+    return hidden;
+}

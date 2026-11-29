@@ -1,0 +1,75 @@
+mod export stacked_layer;
+
+import * from recurrent_layer;
+import * from sequence;
+import * from state;
+
+import { ArgumentException, LengthException } from exception;
+
+// A stack of recurrent layers.
+//
+// The stack reads a sequence with its first layer, and every layer after that
+// reads the answer of the layer before it. The answer of the stack is the
+// answer of its last layer, and the stack holds the state every layer reached
+// at the end of the sequence.
+//
+// The layers of a stack are given by the caller, and every layer reads the
+// number of channels the layer before it answers with.
+public class StackedLayer {
+    private prop RecurrentLayer[] layers;
+
+    construct(RecurrentLayer[] layers) {
+        if (layers.length == 0) {
+            throw new ArgumentException("a stack of recurrent layers needs at least one layer");
+        }
+        for (int index = 1; index < layers.length; index++) {
+            RecurrentLayer layer = layers[index];
+            RecurrentLayer below = layers[index - 1];
+            if (layer.inputChannels() != below.hiddenChannels()) {
+                throw new ArgumentException("the layer at position " + index + " of a stack reads " + layer.inputChannels() + " channels, but the layer below it answers with " + below.hiddenChannels());
+            }
+        }
+        this.layers = layers;
+    }
+
+    // The number of layers of the stack.
+    public int layerCount() {
+        return this.layers.length;
+    }
+
+    // One layer of the stack.
+    public RecurrentLayer layerAt(int index) {
+        return this.layers[index];
+    }
+
+    // The answer for a whole sequence. Every layer starts at zero.
+    public SequenceResult forward(Sequence sequence) {
+        RecurrentState[] initialStates = [];
+        for (int index = 0; index < this.layers.length; index++) {
+            initialStates.add(null);
+        }
+        return this.forwardWithStates(sequence, initialStates);
+    }
+
+    // The answer for a whole sequence, with every layer starting from a
+    // state the caller holds. A layer that runs a memory cell needs a state
+    // with a memory.
+    public SequenceResult forwardWithStates(Sequence sequence, RecurrentState[] initialStates) {
+        if (initialStates.length != this.layers.length) {
+            throw new LengthException("the states of a stack and the layers of the stack: " + initialStates.length + " and " + this.layers.length);
+        }
+        SequenceResult result = null;
+        RecurrentState[] finalStates = [];
+        for (int index = 0; index < this.layers.length; index++) {
+            RecurrentLayer layer = this.layers[index];
+            if (result == null) {
+                result = layer.forwardWithState(sequence, initialStates[index]);
+            } else {
+                Sequence next = new Sequence(result.outputs(), sequence.lengths());
+                result = layer.forwardWithState(next, initialStates[index]);
+            }
+            finalStates.add(result.finalState());
+        }
+        return new SequenceResult(result.outputs(), finalStates);
+    }
+}

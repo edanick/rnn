@@ -1,0 +1,88 @@
+mod export update_cell;
+
+import * from ndarray;
+
+// The update cell.
+//
+// The cell reads the step and the answer of the step before. It computes a
+// reset gate, an update gate and a candidate, and it mixes the candidate
+// with the answer of the step before:
+//
+//     r = sigmoid(W_r x + U_r h + b_r)      the reset gate
+//     z = sigmoid(W_z x + U_z h + b_z)      the update gate
+//     n = tanh(W_n x + b_n + U_n (r h))     the candidate
+//     h = (1 - z) n + z h                   the new answer
+//
+// The rows of the projections and of the biases are ordered reset, update,
+// candidate, and every gate holds one row of numbers for every hidden
+// channel.
+//
+// Two places are open for the reset gate, and the two forms differ.
+//
+// With the reset taken after the projection, the reset multiplies the numbers
+// the projection of the answer produced, and the bias of the answer is inside
+// the reset:
+//
+//     n = tanh(W_n x + b_n + r (U_n h + b_n))
+//
+// With the reset taken before the projection, the reset multiplies the answer
+// of the step before, and the projection of the answer reads the scaled
+// answer. The bias of the answer is then outside the reset:
+//
+//     n = tanh(W_n x + b_n + U_n (r h) + b_n)
+//
+// The two forms answer the same when every channel of the reset gate holds
+// the same number, and they differ as soon as the reset gate differs from
+// one channel to the next.
+//
+// The cell therefore needs the weights of the projection of the answer and
+// not only the numbers that projection produced: the scaled answer has to be
+// projected, and the projection of the scaled answer is not the projection of
+// the answer with the numbers of the reset gate multiplied into it.
+public Matrix rnnUpdateCellStep(Matrix inputPart, Matrix hiddenPart, Matrix previousHidden, Matrix recurrentWeights, float64[] inputBias, float64[] recurrentBias, int hiddenChannels, bool resetsBeforeProjection) {
+    int batchCount = inputPart.rows();
+    Matrix hidden = new Matrix(batchCount, hiddenChannels);
+    for (int item = 0; item < batchCount; item++) {
+        // The reset gate of every channel of the item. The scaled answer of
+        // the item needs the reset of every channel, not only the reset of
+        // the channel that is computed.
+        float64[] resets = [];
+        for (int channel = 0; channel < hiddenChannels; channel++) {
+            int resetRow = channel;
+            resets.add(logisticSigmoid(
+                inputPart.at(item, resetRow) + inputBias[resetRow]
+                + hiddenPart.at(item, resetRow) + recurrentBias[resetRow]));
+        }
+        for (int channel = 0; channel < hiddenChannels; channel++) {
+            int updateRow = hiddenChannels + channel;
+            int candidateRow = 2 * hiddenChannels + channel;
+            float64 reset = resets[channel];
+
+            float64 update = logisticSigmoid(
+                inputPart.at(item, updateRow) + inputBias[updateRow]
+                + hiddenPart.at(item, updateRow) + recurrentBias[updateRow]);
+
+            float64 recurrent = 0.0;
+            if (resetsBeforeProjection) {
+                // The reset multiplies the answer of the step before, and the
+                // projection of the answer reads the scaled answer.
+                for (int source = 0; source < hiddenChannels; source++) {
+                    float64 scaled = resets[source] * previousHidden.at(item, source);
+                    recurrent += recurrentWeights.at(candidateRow, source) * scaled;
+                }
+                recurrent += recurrentBias[candidateRow];
+            } else {
+                // The reset multiplies the numbers the projection of the
+                // answer produced.
+                recurrent = reset * (hiddenPart.at(item, candidateRow) + recurrentBias[candidateRow]);
+            }
+
+            float64 candidate = hyperbolicTangent(
+                inputPart.at(item, candidateRow) + inputBias[candidateRow] + recurrent);
+
+            float64 previous = previousHidden.at(item, channel);
+            hidden.set(item, channel, (1.0 - update) * candidate + update * previous);
+        }
+    }
+    return hidden;
+}

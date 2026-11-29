@@ -1,0 +1,115 @@
+mod export bidirectional_layer;
+
+import * from ndarray;
+import * from cell;
+import * from recurrent_layer;
+import * from sequence;
+import * from state;
+
+import { ArgumentException } from exception;
+
+// How the two directions of a bidirectional layer are joined.
+enum MergeMode {
+    Concatenate,
+    Sum,
+    Average,
+    Multiply
+}
+
+// A layer that reads a sequence in both directions.
+//
+// The layer holds two layers: one reads the steps from the first one to the
+// last one, and the other reads them from the last one to the first one.
+// Every step of the answer holds the answer of both directions, joined by
+// the rule of the layer.
+//
+// The two directions have their own parameters, and the caller sets them.
+public class BidirectionalLayer {
+    private prop RecurrentLayer forwardLayer;
+    private prop RecurrentLayer backwardLayer;
+    private prop MergeMode mergeMode;
+
+    construct(int inputChannels, int hiddenChannels, CellKind kind, MergeMode mergeMode, bool resetsBeforeProjection = false) {
+        this.forwardLayer = new RecurrentLayer(inputChannels, hiddenChannels, kind, false, resetsBeforeProjection);
+        this.backwardLayer = new RecurrentLayer(inputChannels, hiddenChannels, kind, true, resetsBeforeProjection);
+        this.mergeMode = mergeMode;
+    }
+
+    // The layer that reads the steps from the first one to the last one.
+    public RecurrentLayer forwardLayer() {
+        return this.forwardLayer;
+    }
+
+    // The layer that reads the steps from the last one to the first one.
+    public RecurrentLayer backwardLayer() {
+        return this.backwardLayer;
+    }
+
+    // The rule that joins the two directions.
+    public MergeMode mergeMode() {
+        return this.mergeMode;
+    }
+
+    // The number of channels every step of the answer holds. The two
+    // directions side by side hold twice the number of channels of one
+    // direction, and the other rules hold the number of channels of one
+    // direction.
+    public int outputChannels() {
+        if (this.mergeMode == MergeMode.Concatenate) {
+            return this.forwardLayer.hiddenChannels() + this.backwardLayer.hiddenChannels();
+        }
+        return this.forwardLayer.hiddenChannels();
+    }
+
+    // The answer for a whole sequence. Every step holds the answer of both
+    // directions.
+    public SequenceResult forward(Sequence sequence) {
+        SequenceResult forwardResult = this.forwardLayer.forward(sequence);
+        SequenceResult backwardResult = this.backwardLayer.forward(sequence);
+        Matrix[] merged = [];
+        for (int step = 0; step < forwardResult.stepCount(); step++) {
+            Matrix forwardOutput = forwardResult.outputAt(step);
+            Matrix backwardOutput = backwardResult.outputAt(step);
+            merged.add(this.merge(forwardOutput, backwardOutput));
+        }
+        RecurrentState[] finalStates = [];
+        finalStates.add(forwardResult.finalState());
+        finalStates.add(backwardResult.finalState());
+        return new SequenceResult(merged, finalStates);
+    }
+
+    // The answer of one step with the answers of both directions joined.
+    private Matrix merge(Matrix forward, Matrix backward) {
+        if (this.mergeMode == MergeMode.Concatenate) {
+            Matrix merged = new Matrix(forward.rows(), forward.columns() + backward.columns());
+            for (int item = 0; item < forward.rows(); item++) {
+                for (int channel = 0; channel < forward.columns(); channel++) {
+                    merged.set(item, channel, forward.at(item, channel));
+                }
+                for (int channel = 0; channel < backward.columns(); channel++) {
+                    merged.set(item, forward.columns() + channel, backward.at(item, channel));
+                }
+            }
+            return merged;
+        }
+        Matrix merged = new Matrix(forward.rows(), forward.columns());
+        for (int item = 0; item < forward.rows(); item++) {
+            for (int channel = 0; channel < forward.columns(); channel++) {
+                float64 left = forward.at(item, channel);
+                float64 right = backward.at(item, channel);
+                float64 value = 0.0;
+                if (this.mergeMode == MergeMode.Sum) {
+                    value = left + right;
+                } else if (this.mergeMode == MergeMode.Average) {
+                    value = (left + right) / 2.0;
+                } else if (this.mergeMode == MergeMode.Multiply) {
+                    value = left * right;
+                } else {
+                    throw new ArgumentException("an unknown way of joining the two directions was requested");
+                }
+                merged.set(item, channel, value);
+            }
+        }
+        return merged;
+    }
+}

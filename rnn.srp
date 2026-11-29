@@ -1,0 +1,16 @@
+{
+    "name": "rnn",
+    "version": "0.1.0",
+    "description": "Recurrent networks: sequences, plain, memory and update cells, recurrent layers, bidirectional layers and stacks",
+    "author": "Silver",
+    "copyright": "Copyright 2026",
+    "type": "quicksilver",
+    "entry": "src/sequence.sr",
+    "sources": [
+        "src"
+    ],
+    "imports": [
+        "deps/ndarray.qs"
+    ],
+    "output": "rnn.qs"
+}

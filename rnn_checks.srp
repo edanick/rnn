@@ -1,0 +1,16 @@
+{
+    "name": "rnn_checks",
+    "version": "0.1.0",
+    "description": "Checks for the recurrent network bundle",
+    "author": "Silver",
+    "copyright": "Copyright 2026",
+    "entry": "tests/rnn_checks.sr",
+    "sources": [
+        "tests/rnn_checks.sr"
+    ],
+    "imports": [
+        "deps/ndarray.qs",
+        "rnn.qs"
+    ],
+    "output": "tests/output/rnn_checks.exe"
+}

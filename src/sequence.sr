@@ -1,0 +1,183 @@
+mod export sequence;
+
+import * from ndarray;
+import * from state;
+
+import { ArgumentException, LengthException } from exception;
+
+// A batch of sequences of feature vectors.
+//
+// One step of a sequence is a matrix: a row is one item of the batch and a
+// column is one feature channel. A sequence holds one matrix per step, and
+// every step of a sequence has the same shape.
+//
+// The items of a batch may be shorter than one another. The length of every
+// item is held beside the steps, and the steps beyond the length of an item
+// are padding. A layer leaves the state of a padded item alone and repeats
+// the last answer it gave that item, so every step has an answer for every
+// item.
+public class Sequence {
+    private prop Matrix[] steps;
+    private prop int[] lengths;
+
+    // The steps of the sequence, and the number of real steps of every item
+    // of the batch. An item whose length is zero takes part in no step at
+    // all, and it keeps the answer it was given at the start.
+    construct(Matrix[] steps, int[] lengths) {
+        this.steps = [];
+        this.lengths = [];
+        if (steps.length == 0) {
+            if (lengths.length != 0) {
+                throw new LengthException("the lengths of an empty sequence and the items of its batch: " + lengths.length + " and 0");
+            }
+            return;
+        }
+        int batchCount = steps[0].rows();
+        int channels = steps[0].columns();
+        for (int index = 1; index < steps.length; index++) {
+            Matrix step = steps[index];
+            if (step.rows() != batchCount || step.columns() != channels) {
+                throw new ArgumentException("every step of a sequence must hold the same number of items and the same number of channels, but one step holds " + step.rows() + " by " + step.columns() + " and another holds " + batchCount + " by " + channels);
+            }
+        }
+        for (int index = 0; index < steps.length; index++) {
+            this.steps.add(steps[index]);
+        }
+        if (lengths.length != batchCount) {
+            throw new LengthException("the lengths of a sequence and the items of its batch: " + lengths.length + " and " + batchCount);
+        }
+        for (int item = 0; item < batchCount; item++) {
+            int length = lengths[item];
+            if (length < 0 || length > steps.length) {
+                throw new ArgumentException("the length of an item of a sequence must be between zero and the number of its steps, but it is " + length + " and the sequence has " + steps.length + " steps");
+            }
+            this.lengths.add(length);
+        }
+    }
+
+    // The number of steps every item of the batch shares.
+    public int stepCount() {
+        return this.steps.length;
+    }
+
+    // The number of items in the batch.
+    public int batchCount() {
+        if (this.steps.length == 0) {
+            return 0;
+        }
+        return this.steps[0].rows();
+    }
+
+    // The number of feature channels of every step.
+    public int channels() {
+        if (this.steps.length == 0) {
+            return 0;
+        }
+        return this.steps[0].columns();
+    }
+
+    // One step of the sequence: a matrix with a row for every item of the
+    // batch.
+    public Matrix stepAt(int index) {
+        return this.steps[index];
+    }
+
+    // The number of real steps of one item of the batch. The steps beyond it
+    // are padding.
+    public int lengthAt(int item) {
+        return this.lengths[item];
+    }
+
+    // The number of real steps of every item of the batch.
+    public int[] lengths() {
+        return this.lengths;
+    }
+
+    // Whether every item of the batch has all of the steps.
+    public bool hasUniformLength() {
+        for (int item = 0; item < this.lengths.length; item++) {
+            if (this.lengths[item] != this.steps.length) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Whether the item of the batch takes part in the step. An item takes
+    // part in the steps before the end of its own length.
+    public bool isActiveAt(int item, int step) {
+        return step < this.lengths[item];
+    }
+
+}
+
+// A sequence whose every item has every step.
+//
+// The factory is a module-level function and not a second constructor: a
+// class may not have two constructors that the engines agree on, which the
+// gap record `language gaps/constructor_overload_miscompilation.md`
+// describes.
+public Sequence uniformSequence(Matrix[] steps) {
+    int[] lengths = [];
+    int batchCount = 0;
+    if (steps.length > 0) {
+        batchCount = steps[0].rows();
+    }
+    for (int item = 0; item < batchCount; item++) {
+        lengths.add(steps.length);
+    }
+    return new Sequence(steps, lengths);
+}
+
+// The answer of a layer that ran over a sequence.
+//
+// The outputs hold one matrix per step: a row is one item of the batch and a
+// column is one channel. The final states hold the state every layer that
+// ran reached at the end of the sequence.
+public class SequenceResult {
+    private prop Matrix[] outputs;
+    private prop RecurrentState[] finalStates;
+
+    construct(Matrix[] outputs, RecurrentState[] finalStates) {
+        this.outputs = outputs;
+        this.finalStates = finalStates;
+    }
+
+    public int stepCount() {
+        return this.outputs.length;
+    }
+
+    public int batchCount() {
+        if (this.outputs.length == 0) {
+            return 0;
+        }
+        return this.outputs[0].rows();
+    }
+
+    public int channels() {
+        if (this.outputs.length == 0) {
+            return 0;
+        }
+        return this.outputs[0].columns();
+    }
+
+    // The answer of one step.
+    public Matrix outputAt(int step) {
+        return this.outputs[step];
+    }
+
+    // The answer of every step.
+    public Matrix[] outputs() {
+        return this.outputs;
+    }
+
+    // The state every layer that ran reached at the end of the sequence.
+    public RecurrentState[] finalStates() {
+        return this.finalStates;
+    }
+
+    // The state of the first layer that ran.
+    public RecurrentState finalState() {
+        return this.finalStates[0];
+    }
+}

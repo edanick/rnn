@@ -1,0 +1,54 @@
+mod export memory_cell;
+
+import * from ndarray;
+import * from state;
+
+// The memory cell.
+//
+// The cell reads the step, the answer of the step before and the memory of
+// the step before. It computes four gates and it keeps a memory of its own:
+//
+//     i = sigmoid(W_i x + U_i h + b_i)      the input gate
+//     f = sigmoid(W_f x + U_f h + b_f)      the forget gate
+//     g = tanh(W_g x + U_g h + b_g)         the candidate
+//     o = sigmoid(W_o x + U_o h + b_o)      the output gate
+//     c = f c + i g                         the new memory
+//     h = o tanh(c)                         the new answer
+//
+// The rows of the projections and of the biases are ordered input, forget,
+// candidate, output, and every gate holds one row of numbers for every
+// hidden channel.
+public RecurrentState rnnMemoryCellStep(Matrix inputPart, Matrix hiddenPart, Matrix previousCarry, float64[] inputBias, float64[] recurrentBias, int hiddenChannels) {
+    int batchCount = inputPart.rows();
+    Matrix hidden = new Matrix(batchCount, hiddenChannels);
+    Matrix carry = new Matrix(batchCount, hiddenChannels);
+    for (int item = 0; item < batchCount; item++) {
+        for (int channel = 0; channel < hiddenChannels; channel++) {
+            int inputRow = channel;
+            int forgetRow = hiddenChannels + channel;
+            int candidateRow = 2 * hiddenChannels + channel;
+            int outputRow = 3 * hiddenChannels + channel;
+
+            float64 inputGate = logisticSigmoid(
+                inputPart.at(item, inputRow) + inputBias[inputRow]
+                + hiddenPart.at(item, inputRow) + recurrentBias[inputRow]);
+
+            float64 forgetGate = logisticSigmoid(
+                inputPart.at(item, forgetRow) + inputBias[forgetRow]
+                + hiddenPart.at(item, forgetRow) + recurrentBias[forgetRow]);
+
+            float64 candidate = hyperbolicTangent(
+                inputPart.at(item, candidateRow) + inputBias[candidateRow]
+                + hiddenPart.at(item, candidateRow) + recurrentBias[candidateRow]);
+
+            float64 outputGate = logisticSigmoid(
+                inputPart.at(item, outputRow) + inputBias[outputRow]
+                + hiddenPart.at(item, outputRow) + recurrentBias[outputRow]);
+
+            float64 newCarry = forgetGate * previousCarry.at(item, channel) + inputGate * candidate;
+            carry.set(item, channel, newCarry);
+            hidden.set(item, channel, outputGate * hyperbolicTangent(newCarry));
+        }
+    }
+    return new RecurrentState(hidden, carry);
+}

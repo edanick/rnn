@@ -1,0 +1,394 @@
+import * from math;
+import * from ndarray;
+
+import { ArgumentException, LengthException } from exception;
+
+import * from sequence;
+import * from state;
+import * from cell;
+import * from plain_cell;
+import * from memory_cell;
+import * from update_cell;
+import * from recurrent_layer;
+import * from bidirectional_layer;
+import * from stacked_layer;
+
+void main() {
+    sequenceChecks();
+    plainCellChecks();
+    memoryCellChecks();
+    updateCellChecks();
+    resetChecks();
+    resetChannelChecks();
+    maskingChecks();
+    backwardPaddingChecks();
+    bidirectionalChecks();
+    bidirectionalMergeChecks();
+    stackedChecks();
+    stepChecks();
+    cellFunctionChecks();
+    seededChecks();
+    refusalChecks();
+    printline("all recurrent network checks passed");
+}
+
+void sequenceChecks() {
+    Sequence sequence = uniformSequence([
+        Matrix.fromRows([[1.0, 2.0], [3.0, 4.0]]),
+        Matrix.fromRows([[5.0, 6.0], [7.0, 8.0]])
+    ]);
+    requireTrue(sequence.stepCount() == 2, "a sequence of two steps");
+    requireTrue(sequence.batchCount() == 2, "a batch of two items");
+    requireTrue(sequence.channels() == 2, "two channels of a step");
+    Matrix first = sequence.stepAt(0);
+    requireClose(first.at(1, 1), 4.0, 1e-12, "the last cell of the first step");
+    requireTrue(sequence.hasUniformLength(), "every item has every step");
+    requireTrue(sequence.isActiveAt(0, 1), "an item takes part in its own steps");
+    requireTrue(!sequence.isActiveAt(0, 2), "an item does not take part in a step beyond its length");
+
+    Sequence shorter = new Sequence([
+        Matrix.fromRows([[1.0], [2.0]]),
+        Matrix.fromRows([[3.0], [4.0]]),
+        Matrix.fromRows([[5.0], [6.0]])
+    ], [3, 1]);
+    requireTrue(shorter.lengthAt(0) == 3, "the length of the first item");
+    requireTrue(shorter.lengthAt(1) == 1, "the length of the second item");
+    requireTrue(!shorter.hasUniformLength(), "the items do not all have the same length");
+    requireTrue(shorter.isActiveAt(1, 0), "the short item takes part in its first step");
+    requireTrue(!shorter.isActiveAt(1, 1), "the short item does not take part in the second step");
+    int[] lengths = shorter.lengths();
+    requireTrue(lengths.length == 2, "the lengths of every item");
+}
+
+void plainCellChecks() {
+    RecurrentLayer layer = new RecurrentLayer(1, 1, CellKind.Plain);
+    layer.setInputWeights(Matrix.fromRows([[1.0]]));
+    layer.setRecurrentWeights(Matrix.fromRows([[1.0]]));
+    Sequence sequence = uniformSequence([
+        Matrix.fromRows([[1.0]]),
+        Matrix.fromRows([[0.0]])
+    ]);
+    SequenceResult result = layer.forward(sequence);
+    requireTrue(result.stepCount() == 2, "the answer has a step for every step of the sequence");
+    requireTrue(result.batchCount() == 1, "the answer has a row for every item");
+    requireClose(result.outputAt(0).at(0, 0), 0.7615941559557649, 1e-12, "the answer of the first step of the plain cell");
+    requireClose(result.outputAt(1).at(0, 0), 0.6420149920119999, 1e-12, "the answer of the second step of the plain cell");
+    RecurrentState finalState = result.finalState();
+    requireClose(finalState.hidden().at(0, 0), 0.6420149920119999, 1e-12, "the final state of the plain cell");
+    requireTrue(!finalState.hasCarry(), "the plain cell keeps no memory");
+    requireTrue(layer.gates() == 1, "the plain cell has one gate");
+}
+
+void memoryCellChecks() {
+    RecurrentLayer layer = new RecurrentLayer(1, 1, CellKind.Memory);
+    layer.setInputWeights(Matrix.fromRows([[1.0], [0.0], [1.0], [0.0]]));
+    layer.setRecurrentWeights(Matrix.fromRows([[0.0], [0.0], [0.0], [0.0]]));
+    Sequence sequence = uniformSequence([
+        Matrix.fromRows([[1.0]]),
+        Matrix.fromRows([[0.0]])
+    ]);
+    SequenceResult result = layer.forward(sequence);
+    requireTrue(layer.gates() == 4, "the memory cell has four gates");
+    requireClose(result.outputAt(0).at(0, 0), 0.252788465753554, 1e-12, "the answer of the first step of the memory cell");
+    requireClose(result.outputAt(1).at(0, 0), 0.13570483808968112, 1e-12, "the answer of the second step of the memory cell");
+    RecurrentState finalState = result.finalState();
+    requireTrue(finalState.hasCarry(), "the memory cell keeps a memory");
+    requireClose(finalState.carry().at(0, 0), 0.27838497057296985, 1e-12, "the final memory of the memory cell");
+}
+
+void updateCellChecks() {
+    RecurrentLayer layer = new RecurrentLayer(1, 1, CellKind.Update);
+    layer.setInputWeights(Matrix.fromRows([[1.0], [0.0], [1.0]]));
+    layer.setRecurrentWeights(Matrix.fromRows([[0.0], [0.0], [0.0]]));
+    Sequence sequence = uniformSequence([Matrix.fromRows([[1.0]])]);
+    SequenceResult result = layer.forward(sequence);
+    requireTrue(layer.gates() == 3, "the update cell has three gates");
+    requireClose(result.outputAt(0).at(0, 0), 0.3807970779778824, 1e-12, "the answer of the update cell");
+    requireTrue(!result.finalState().hasCarry(), "the update cell keeps no memory");
+}
+
+void resetChecks() {
+    // The two places of the reset gate are told apart by the bias of the
+    // answer: with the reset taken after the projection the bias is inside
+    // the reset, and with the reset taken before the projection it is not.
+    RecurrentLayer after = new RecurrentLayer(1, 1, CellKind.Update, false, false);
+    after.setInputWeights(Matrix.fromRows([[1.0], [0.0], [0.0]]));
+    after.setRecurrentWeights(Matrix.fromRows([[0.0], [0.0], [0.0]]));
+    after.setRecurrentBias([0.0, 0.0, 1.0]);
+    Sequence oneStep = uniformSequence([Matrix.fromRows([[1.0]])]);
+    SequenceResult afterResult = after.forward(oneStep);
+    requireClose(afterResult.outputAt(0).at(0, 0), 0.3118562749129378, 1e-12, "the reset taken after the projection");
+
+    RecurrentLayer before = new RecurrentLayer(1, 1, CellKind.Update, false, true);
+    before.setInputWeights(Matrix.fromRows([[1.0], [0.0], [0.0]]));
+    before.setRecurrentWeights(Matrix.fromRows([[0.0], [0.0], [0.0]]));
+    before.setRecurrentBias([0.0, 0.0, 1.0]);
+    SequenceResult beforeResult = before.forward(oneStep);
+    requireClose(beforeResult.outputAt(0).at(0, 0), 0.3807970779778824, 1e-12, "the reset taken before the projection");
+    requireTrue(before.resetsBeforeProjection(), "the layer says where the reset is taken");
+}
+
+void resetChannelChecks() {
+    // Two hidden channels and a reset gate that differs from one channel to
+    // the next. The two places of the reset gate then answer different
+    // numbers: with one channel they answer the same, because a reset that
+    // is the same in every channel scales the answer of the step before and
+    // the projection of that answer alike.
+    RecurrentLayer after = new RecurrentLayer(1, 2, CellKind.Update, false, false);
+    after.setInputWeights(Matrix.fromRows([[1.0], [-1.0], [0.0], [0.0], [1.0], [1.0]]));
+    after.setRecurrentWeights(Matrix.fromRows([[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [1.0, 1.0], [0.0, 1.0]]));
+
+    RecurrentLayer before = new RecurrentLayer(1, 2, CellKind.Update, false, true);
+    before.setInputWeights(Matrix.fromRows([[1.0], [-1.0], [0.0], [0.0], [1.0], [1.0]]));
+    before.setRecurrentWeights(Matrix.fromRows([[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [1.0, 1.0], [0.0, 1.0]]));
+
+    Sequence twoSteps = uniformSequence([
+        Matrix.fromRows([[1.0]]),
+        Matrix.fromRows([[1.0]])
+    ]);
+    SequenceResult afterResult = after.forward(twoSteps);
+    SequenceResult beforeResult = before.forward(twoSteps);
+    requireClose(afterResult.outputAt(1).at(0, 0), 0.6478463486550687, 1e-12, "the reset taken after the projection, with a reset that differs per channel");
+    requireClose(beforeResult.outputAt(1).at(0, 0), 0.6309633531610541, 1e-12, "the reset taken before the projection, with a reset that differs per channel");
+}
+
+void maskingChecks() {
+    RecurrentLayer layer = new RecurrentLayer(1, 1, CellKind.Plain);
+    layer.setInputWeights(Matrix.fromRows([[1.0]]));
+    Sequence sequence = new Sequence([
+        Matrix.fromRows([[1.0], [2.0]]),
+        Matrix.fromRows([[3.0], [4.0]]),
+        Matrix.fromRows([[5.0], [6.0]])
+    ], [3, 1]);
+    SequenceResult result = layer.forward(sequence);
+    requireClose(result.outputAt(0).at(0, 0), 0.7615941559557649, 1e-12, "the first step of the long item");
+    requireClose(result.outputAt(1).at(0, 0), 0.9950547536867305, 1e-12, "the second step of the long item");
+    requireClose(result.outputAt(2).at(0, 0), 0.9999092042625951, 1e-12, "the third step of the long item");
+    requireClose(result.outputAt(0).at(1, 0), 0.9640275800758169, 1e-12, "the first step of the short item");
+    requireClose(result.outputAt(1).at(1, 0), 0.9640275800758169, 1e-12, "the short item keeps its answer");
+    requireClose(result.outputAt(2).at(1, 0), 0.9640275800758169, 1e-12, "the short item keeps its answer at the last step");
+    RecurrentState finalState = result.finalState();
+    requireClose(finalState.hidden().at(1, 0), 0.9640275800758169, 1e-12, "the short item keeps its answer in the final state");
+}
+
+void bidirectionalChecks() {
+    BidirectionalLayer layer = new BidirectionalLayer(1, 1, CellKind.Plain, MergeMode.Concatenate);
+    layer.forwardLayer().setInputWeights(Matrix.fromRows([[1.0]]));
+    layer.forwardLayer().setRecurrentWeights(Matrix.fromRows([[1.0]]));
+    layer.backwardLayer().setInputWeights(Matrix.fromRows([[1.0]]));
+    layer.backwardLayer().setRecurrentWeights(Matrix.fromRows([[1.0]]));
+    Sequence sequence = uniformSequence([
+        Matrix.fromRows([[1.0]]),
+        Matrix.fromRows([[2.0]])
+    ]);
+    SequenceResult result = layer.forward(sequence);
+    requireTrue(result.channels() == 2, "the two directions side by side");
+    requireClose(result.outputAt(0).at(0, 0), 0.7615941559557649, 1e-12, "the forward answer of the first step");
+    requireClose(result.outputAt(0).at(0, 1), 0.9613959740515259, 1e-12, "the backward answer of the first step");
+    requireClose(result.outputAt(1).at(0, 0), 0.9920455700292888, 1e-12, "the forward answer of the second step");
+    requireClose(result.outputAt(1).at(0, 1), 0.9640275800758169, 1e-12, "the backward answer of the second step");
+    RecurrentState[] finalStates = result.finalStates();
+    requireTrue(finalStates.length == 2, "the two directions have their own final state");
+    requireClose(finalStates[0].hidden().at(0, 0), 0.9920455700292888, 1e-12, "the final state of the forward direction");
+    requireClose(finalStates[1].hidden().at(0, 0), 0.9613959740515259, 1e-12, "the final state of the backward direction");
+}
+
+void bidirectionalMergeChecks() {
+    BidirectionalLayer sum = new BidirectionalLayer(1, 1, CellKind.Plain, MergeMode.Sum);
+    sum.forwardLayer().setInputWeights(Matrix.fromRows([[1.0]]));
+    sum.forwardLayer().setRecurrentWeights(Matrix.fromRows([[1.0]]));
+    sum.backwardLayer().setInputWeights(Matrix.fromRows([[1.0]]));
+    sum.backwardLayer().setRecurrentWeights(Matrix.fromRows([[1.0]]));
+    Sequence sequence = uniformSequence([
+        Matrix.fromRows([[1.0]]),
+        Matrix.fromRows([[2.0]])
+    ]);
+    SequenceResult result = sum.forward(sequence);
+    requireTrue(result.channels() == 1, "the sum of the two directions has one channel");
+    requireClose(result.outputAt(0).at(0, 0), 0.7615941559557649 + 0.9613959740515259, 1e-12, "the sum of the two directions");
+    requireTrue(sum.outputChannels() == 1, "the number of channels of the sum");
+}
+
+void stackedChecks() {
+    RecurrentLayer first = new RecurrentLayer(1, 1, CellKind.Plain);
+    first.setInputWeights(Matrix.fromRows([[1.0]]));
+    RecurrentLayer second = new RecurrentLayer(1, 1, CellKind.Plain);
+    second.setInputWeights(Matrix.fromRows([[2.0]]));
+    StackedLayer stack = new StackedLayer([first, second]);
+    requireTrue(stack.layerCount() == 2, "the number of layers of the stack");
+    Sequence sequence = uniformSequence([Matrix.fromRows([[1.0]])]);
+    SequenceResult result = stack.forward(sequence);
+    requireClose(result.outputAt(0).at(0, 0), 0.9092516739969425, 1e-12, "the answer of the stack");
+    RecurrentState[] finalStates = result.finalStates();
+    requireTrue(finalStates.length == 2, "every layer of the stack has its own final state");
+    requireClose(finalStates[0].hidden().at(0, 0), 0.7615941559557649, 1e-12, "the final state of the first layer of the stack");
+    requireClose(finalStates[1].hidden().at(0, 0), 0.9092516739969425, 1e-12, "the final state of the second layer of the stack");
+}
+
+void stepChecks() {
+    RecurrentLayer layer = new RecurrentLayer(1, 1, CellKind.Plain);
+    layer.setInputWeights(Matrix.fromRows([[1.0]]));
+    Sequence sequence = uniformSequence([Matrix.fromRows([[1.0]])]);
+    SequenceResult result = layer.forward(sequence);
+    RecurrentState state = result.finalState();
+    requireClose(state.hidden().at(0, 0), 0.7615941559557649, 1e-12, "the state a sequence leaves behind");
+
+    Sequence next = uniformSequence([Matrix.fromRows([[2.0]])]);
+    SequenceResult continued = layer.forwardWithState(next, state);
+    requireClose(continued.outputAt(0).at(0, 0), 0.9640275800758169, 1e-12, "the answer of the step that follows the sequence");
+
+    bool noMemory = false;
+    try {
+        RecurrentLayer memory = new RecurrentLayer(1, 1, CellKind.Memory);
+        RecurrentState plain = new RecurrentState(Matrix.fromRows([[0.0]]), null);
+        memory.step(Matrix.fromRows([[1.0]]), plain);
+    } catch (ArgumentException e) {
+        noMemory = true;
+    }
+    requireTrue(noMemory, "a memory cell refuses a state without a memory");
+}
+
+void backwardPaddingChecks() {
+    // The backward direction reads the steps from the last one to the first
+    // one, so the steps beyond the length of an item are read before the
+    // steps of the item itself. The item therefore holds the state the
+    // direction started with at those steps, and its own answer at the steps
+    // it takes part in.
+    RecurrentLayer backward = new RecurrentLayer(1, 1, CellKind.Plain, true);
+    backward.setInputWeights(Matrix.fromRows([[1.0]]));
+    Sequence sequence = new Sequence([
+        Matrix.fromRows([[1.0], [2.0]]),
+        Matrix.fromRows([[3.0], [4.0]]),
+        Matrix.fromRows([[5.0], [6.0]])
+    ], [3, 1]);
+    SequenceResult result = backward.forward(sequence);
+    requireClose(result.outputAt(2).at(0, 0), 0.9999092042625951, 1e-12, "the backward answer of the last step");
+    requireClose(result.outputAt(1).at(0, 0), 0.9950547536867305, 1e-12, "the backward answer of the middle step");
+    requireClose(result.outputAt(0).at(0, 0), 0.7615941559557649, 1e-12, "the backward answer of the first step");
+    requireClose(result.outputAt(2).at(1, 0), 0.0, 1e-12, "the short item holds the state the direction started with");
+    requireClose(result.outputAt(1).at(1, 0), 0.0, 1e-12, "the short item holds the state the direction started with");
+    requireClose(result.outputAt(0).at(1, 0), 0.9640275800758169, 1e-12, "the backward answer of the short item at its own step");
+}
+
+void cellFunctionChecks() {
+    // The cell functions of the bundle are called directly, so the bundle
+    // that is consumed is the one that carries them.
+    requireTrue(rnnGateCount(CellKind.Plain) == 1, "the plain cell has one gate");
+    requireTrue(rnnGateCount(CellKind.Memory) == 4, "the memory cell has four gates");
+    requireTrue(rnnGateCount(CellKind.Update) == 3, "the update cell has three gates");
+    float64[] zeroBias = [0.0];
+    Matrix hidden = rnnPlainCellStep(Matrix.fromRows([[1.0]]), Matrix.fromRows([[0.0]]), zeroBias, zeroBias, 1);
+    requireClose(hidden.at(0, 0), 0.7615941559557649, 1e-12, "the plain cell called directly");
+}
+
+void seededChecks() {
+    RandomSource random = new RandomSource(12345);
+    RecurrentLayer layer = seededLayer(2, 3, CellKind.Memory, random, 0.5);
+    requireTrue(layer.gates() == 4, "the number of gates of the memory cell");
+    requireTrue(layer.inputWeights().rows() == 12, "the rows of the projection of the step");
+    requireTrue(layer.inputWeights().columns() == 2, "the columns of the projection of the step");
+    requireTrue(layer.recurrentWeights().rows() == 12, "the rows of the projection of the answer");
+    requireTrue(layer.recurrentWeights().columns() == 3, "the columns of the projection of the answer");
+    float64[] bias = layer.inputBias();
+    requireTrue(bias.length == 12, "the length of the bias of the step");
+    bool anyDrawnBias = false;
+    for (int index = 0; index < bias.length; index++) {
+        requireTrue(bias[index] >= -0.5 && bias[index] <= 0.5, "the drawn bias stays inside the spread");
+        if (bias[index] != 0.0) {
+            anyDrawnBias = true;
+        }
+    }
+    requireTrue(anyDrawnBias, "the seeded layer draws a bias that is not zero");
+    RandomSource one = new RandomSource(99);
+    RandomSource two = new RandomSource(99);
+    RandomSource three = new RandomSource(100);
+    RecurrentLayer left = seededLayer(2, 2, CellKind.Plain, one, 0.1);
+    RecurrentLayer right = seededLayer(2, 2, CellKind.Plain, two, 0.1);
+    RecurrentLayer other = seededLayer(2, 2, CellKind.Plain, three, 0.1);
+    bool sameNumbers = true;
+    bool anyDrawnWeight = false;
+    bool differentNumbers = false;
+    for (int row = 0; row < left.inputWeights().rows(); row++) {
+        for (int column = 0; column < left.inputWeights().columns(); column++) {
+            float64 leftValue = left.inputWeights().at(row, column);
+            float64 rightValue = right.inputWeights().at(row, column);
+            float64 otherValue = other.inputWeights().at(row, column);
+            if (leftValue != rightValue) {
+                sameNumbers = false;
+            }
+            if (leftValue != otherValue) {
+                differentNumbers = true;
+            }
+            if (leftValue != 0.0) {
+                anyDrawnWeight = true;
+            }
+        }
+    }
+    requireTrue(sameNumbers, "the same seed draws the same numbers");
+    requireTrue(anyDrawnWeight, "the seeded layer draws a weight that is not zero");
+    requireTrue(differentNumbers, "two different seeds draw different numbers");
+}
+
+void refusalChecks() {
+    bool badShape = false;
+    try {
+        Sequence bad = new Sequence([Matrix.fromRows([[1.0]]), Matrix.fromRows([[1.0, 2.0]])], [1, 1]);
+    } catch (ArgumentException e) {
+        badShape = true;
+    }
+    requireTrue(badShape, "steps of a different shape are refused");
+
+    bool badLength = false;
+    try {
+        Sequence bad = new Sequence([Matrix.fromRows([[1.0]])], [4]);
+    } catch (ArgumentException e) {
+        badLength = true;
+    }
+    requireTrue(badLength, "a length beyond the number of steps is refused");
+
+    bool badWeights = false;
+    try {
+        RecurrentLayer layer = new RecurrentLayer(1, 1, CellKind.Plain);
+        layer.setInputWeights(Matrix.fromRows([[1.0, 2.0]]));
+    } catch (ArgumentException e) {
+        badWeights = true;
+    }
+    requireTrue(badWeights, "a projection that does not fit the layer is refused");
+
+    bool badBias = false;
+    try {
+        RecurrentLayer layer = new RecurrentLayer(1, 1, CellKind.Plain);
+        layer.setInputBias([1.0, 2.0]);
+    } catch (LengthException e) {
+        badBias = true;
+    }
+    requireTrue(badBias, "a bias that does not fit the layer is refused");
+
+    bool badChannels = false;
+    try {
+        RecurrentLayer layer = new RecurrentLayer(1, 1, CellKind.Plain);
+        Sequence sequence = new Sequence([Matrix.fromRows([[1.0, 2.0]])], [1]);
+        layer.forward(sequence);
+    } catch (ArgumentException e) {
+        badChannels = true;
+    }
+    requireTrue(badChannels, "a sequence with the wrong number of channels is refused");
+}
+
+void requireClose(float64 actual, float64 expected, float64 tolerance, string description) {
+    float64 difference = actual - expected;
+    if (difference < 0.0) {
+        difference = -difference;
+    }
+    if (difference > tolerance) {
+        printline("FAIL: " + description + " expected " + expected + " but got " + actual);
+        throw description;
+    }
+}
+
+void requireTrue(bool condition, string description) {
+    if (!condition) {
+        printline("FAIL: " + description);
+        throw description;
+    }
+}

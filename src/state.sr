@@ -1,0 +1,60 @@
+mod export state;
+
+import * from ndarray;
+
+import { ArgumentException } from exception;
+
+// The state a recurrent layer carries from one step to the next.
+//
+// The hidden state is the answer of the layer: one row for every item of the
+// batch and one column for every hidden channel. A cell that keeps a memory
+// of its own carries that memory beside the hidden state; a cell that keeps
+// none carries no memory at all.
+public class RecurrentState {
+    private prop Matrix hidden;
+    private prop Matrix carry;
+
+    // The hidden state of the state, and the memory of the cell beside it.
+    // A cell that keeps no memory passes nothing for the memory.
+    construct(Matrix hidden, Matrix carry) {
+        if (hidden == null) {
+            throw new ArgumentException("a state needs a hidden state");
+        }
+        this.hidden = hidden;
+        this.carry = carry;
+    }
+
+    // The answer of the layer: one row for every item of the batch and one
+    // column for every hidden channel.
+    public Matrix hidden() {
+        return this.hidden;
+    }
+
+    // The memory of the cell, or nothing when the cell keeps no memory.
+    public Matrix carry() {
+        return this.carry;
+    }
+
+    // Whether the cell keeps a memory of its own.
+    public bool hasCarry() {
+        return this.carry != null;
+    }
+
+    public int batchCount() {
+        return this.hidden.rows();
+    }
+
+    public int channelCount() {
+        return this.hidden.columns();
+    }
+
+    // The same state with another hidden state.
+    public RecurrentState withHidden(Matrix hidden) {
+        return new RecurrentState(hidden, this.carry);
+    }
+
+    // The same state with another memory.
+    public RecurrentState withCarry(Matrix carry) {
+        return new RecurrentState(this.hidden, carry);
+    }
+}
