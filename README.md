@@ -1,4 +1,4 @@
-# rnn
+# Recurrent Neural Networks (RNN)
 
 The recurrent-network bundle of the Silver numerical stack. It owns the
 representation of a sequence, the three families of recurrent cell, the layer
